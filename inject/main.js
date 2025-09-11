@@ -405,6 +405,55 @@ var __wx_channels_store__ = {
   keys: {},
   buffers: [],
 };
+// 自动下载去重缓存
+var __wx_channels_auto_downloaded__ = {};
+// 选择最佳清晰度规格（按分辨率*比特率排序）
+function __wx_select_best_spec__(specs) {
+  if (!Array.isArray(specs) || specs.length === 0) return null;
+  var best = null;
+  var bestScore = -1;
+  for (var i = 0; i < specs.length; i++) {
+    var s = specs[i];
+    var pixels = (s.width || 0) * (s.height || 0);
+    var bitrate = s.bit_rate || s.video_bitrate || 0;
+    var score = pixels * 1000 + bitrate; // 分辨率优先，再看码率
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return best;
+}
+// 可能触发自动下载
+function __wx_maybe_auto_download__(profile) {
+  try {
+    if (!profile) return;
+    var id = profile.id || profile.nonce_id || profile.url;
+    if (!id) return;
+    if (__wx_channels_auto_downloaded__[id]) return;
+    __wx_channels_auto_downloaded__[id] = 1;
+    var spec = __wx_select_best_spec__(profile.spec || []);
+    // 直接复用现有下载流程
+    __wx_channels_handle_click_download__(spec);
+  } catch (e) {
+    // 忽略自动下载异常，避免影响正常页面
+  }
+}
+// 定时监听，当 profile 可用时自动下载
+(function () {
+  var __last_id = null;
+  setInterval(function () {
+    try {
+      var p = window.__wx_channels_store__ && window.__wx_channels_store__.profile;
+      if (!p) return;
+      var cur = p.id || p.nonce_id || p.url;
+      if (!cur) return;
+      if (cur === __last_id) return;
+      __last_id = cur;
+      __wx_maybe_auto_download__(p);
+    } catch (e) {}
+  }, 1000);
+})();
 var $icon = document.createElement("div");
 $icon.innerHTML =
   '<div data-v-6548f11a data-v-132dee25 class="click-box op-item item-gap-combine" role="button" aria-label="下载" style="padding: 4px 4px 4px 4px; --border-radius: 4px; --left: 0; --top: 0; --right: 0; --bottom: 0;"><svg data-v-132dee25 class="svg-icon icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" fill="currentColor" width="28" height="28"><path d="M213.333333 853.333333h597.333334v-85.333333H213.333333m597.333334-384h-170.666667V128H384v256H213.333333l298.666667 298.666667 298.666667-298.666667z"></path></svg></div>';
