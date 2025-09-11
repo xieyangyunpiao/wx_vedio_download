@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	nethttp "net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -45,6 +47,50 @@ var version = "250808"
 var v = "?t=" + version
 var DefaultPort = 2023
 var RootCertificateName = "SunnyNet"
+
+// --- 控制台与监听状态 ---
+var (
+	uiServerPort = DefaultPort + 1
+	listenMu     sync.RWMutex
+	isListening  bool
+)
+
+type profileStore struct {
+	mu       sync.RWMutex
+	profiles []ChannelMediaProfile
+}
+
+func (s *profileStore) addOrUpdate(p ChannelMediaProfile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := p.NonceId
+	if id == "" {
+		id = p.URL
+	}
+	// 去重：按 NonceId 或 URL
+	for i := range s.profiles {
+		old := s.profiles[i]
+		oldId := old.NonceId
+		if oldId == "" {
+			oldId = old.URL
+		}
+		if oldId == id {
+			s.profiles[i] = p
+			return
+		}
+	}
+	s.profiles = append(s.profiles, p)
+}
+
+func (s *profileStore) list() []ChannelMediaProfile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ChannelMediaProfile, len(s.profiles))
+	copy(out, s.profiles)
+	return out
+}
+
+var store profileStore
 
 func main() {
 	cobra.MousetrapHelpText = ""
@@ -196,9 +242,7 @@ func root_command(args RootCommandArg) {
 	if os_env == "windows" {
 		ok := Sunny.OpenDrive(true)
 		if !ok {
-			fmt.Printf("\nERROR 启动进程代理失败，检查是否以管理员身份运行\n")
-			fmt.Printf("按 Ctrl+C 退出...\n")
-			select {}
+			fmt.Printf("\nWARN 未以管理员身份运行或启动进程代理失败，将以系统代理/已有方式继续\n")
 		}
 		Sunny.ProcessAddName("WeChatAppEx.exe")
 	} else {
@@ -213,9 +257,175 @@ func root_command(args RootCommandArg) {
 			select {}
 		}
 	}
+
+	// 启动 Windows 桌面面板（Windows 下可用，主线程同步）
+	if os_env == "windows" {
+		// 脱离控制台，去掉黑窗
+		func() {
+			k32 := syscall.NewLazyDLL("kernel32.dll")
+			freeConsole := k32.NewProc("FreeConsole")
+			_, _, _ = freeConsole.Call()
+		}()
+		color.Green(fmt.Sprintf("\n\n服务已正确启动，请打开需要下载的视频号页面进行下载"))
+		fmt.Println("\n\n服务正在运行，关闭面板以退出...")
+		startDesktopUI()
+		return
+	}
 	color.Green(fmt.Sprintf("\n\n服务已正确启动，请打开需要下载的视频号页面进行下载"))
 	fmt.Println("\n\n服务正在运行，按 Ctrl+C 退出...")
 	select {}
+}
+
+func startUIServer() {
+	mux := nethttp.NewServeMux()
+	mux.HandleFunc("/ui", uiPageHandler)
+	mux.HandleFunc("/api/start", apiStartHandler)
+	mux.HandleFunc("/api/stop", apiStopHandler)
+	mux.HandleFunc("/api/quit", apiQuitHandler)
+	mux.HandleFunc("/api/list", apiListHandler)
+	mux.HandleFunc("/api/download", apiDownloadHandler)
+	addr := ":" + strconv.Itoa(uiServerPort)
+	go func() {
+		fmt.Printf("\nUI 已启动: http://127.0.0.1%v/ui\n", addr)
+	}()
+	if err := nethttp.ListenAndServe(addr, mux); err != nil {
+		fmt.Printf("UI 服务启动失败: %v\n", err)
+	}
+}
+
+func uiPageHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	io.WriteString(w, uiHTML())
+}
+
+func apiStartHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	listenMu.Lock()
+	isListening = true
+	listenMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"ok":true}`))
+}
+
+func apiStopHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	listenMu.Lock()
+	isListening = false
+	listenMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"ok":true}`))
+}
+
+func apiQuitHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"ok":true}`))
+	go func() { time.Sleep(300 * time.Millisecond); os.Exit(0) }()
+}
+
+func apiListHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	list := store.list()
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	_ = enc.Encode(list)
+}
+
+func apiDownloadHandler(w nethttp.ResponseWriter, r *nethttp.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		nethttp.Error(w, "missing id", nethttp.StatusBadRequest)
+		return
+	}
+	profiles := store.list()
+	var p *ChannelMediaProfile
+	for i := range profiles {
+		cand := profiles[i]
+		cid := cand.NonceId
+		if cid == "" {
+			cid = cand.URL
+		}
+		if cid == id {
+			p = &cand
+			break
+		}
+	}
+	if p == nil {
+		nethttp.Error(w, "not found", nethttp.StatusNotFound)
+		return
+	}
+	// 选择文件名
+	filename := p.Title
+	if filename == "" {
+		filename = p.NonceId
+	}
+	if filename == "" {
+		filename = strconv.Itoa(int(time.Now().Unix()))
+	}
+	// 启动下载（解密或直下）
+	go func(pp ChannelMediaProfile, fn string) {
+		key := 0
+		if pp.Key != "" {
+			if v, err := strconv.Atoi(pp.Key); err == nil {
+				key = v
+			}
+		}
+		download_command(DownloadCommandArgs{
+			URL:        pp.URL,
+			DecryptKey: key,
+			Filename:   fn + ".mp4",
+		})
+	}(*p, filename)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"ok":true}`))
+}
+
+func uiHTML() string {
+	return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>视频号下载控制台</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;padding:16px;background:#0b1020;color:#e6edf3}
+.row{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+button{background:#238636;color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer}
+button.secondary{background:#30363d}
+table{width:100%;border-collapse:collapse;margin-top:12px}
+th,td{border-bottom:1px solid #30363d;padding:8px;text-align:left}
+tr:hover{background:#111827}
+.muted{color:#9aa3b2;font-size:12px}
+</style></head>
+<body>
+<h2>视频号下载控制台</h2>
+<div class="row">
+  <button id="start">开始监听</button>
+  <button id="stop" class="secondary">结束监听</button>
+  <button id="quit" class="secondary">退出程序</button>
+</div>
+<div class="muted">打开/刷新视频号详情页后，这里会出现记录。</div>
+<table id="tbl"><thead><tr><th>标题</th><th>作者</th><th>类型</th><th>大小</th><th>操作</th></tr></thead><tbody></tbody></table>
+<script>
+const $tbody = document.querySelector('#tbl tbody');
+document.getElementById('start').onclick = ()=>fetch('/api/start',{method:'POST'});
+document.getElementById('stop').onclick = ()=>fetch('/api/stop',{method:'POST'});
+document.getElementById('quit').onclick = ()=>fetch('/api/quit',{method:'POST'});
+async function refresh(){
+  const res = await fetch('/api/list');
+  const list = await res.json();
+  $tbody.innerHTML='';
+  for(const it of list){
+    const id = it.nonce_id || it.url;
+    const tr = document.createElement('tr');
+    const size = it.size? (it.size/1024/1024).toFixed(2)+' MB':'';
+    tr.innerHTML = '<td>' + (it.title||'-') + '</td>' +
+                   '<td>' + (((it.contact&&it.contact.nickname)||it.nickname)||'-') + '</td>' +
+                   '<td>' + (it.type||'-') + '</td>' +
+                   '<td>' + (size) + '</td>' +
+                   '<td><button data-id="' + id + '">下载</button></td>';
+    tr.querySelector('button').onclick=()=>fetch('/api/download?id='+encodeURIComponent(id),{method:'POST'});
+    $tbody.appendChild(tr);
+  }
+}
+setInterval(refresh, 1500);
+refresh();
+</script>
+</body></html>`
 }
 
 type UninstallCertificateCommandArgs struct {
@@ -435,6 +645,13 @@ func HttpCallback(Conn SunnyNet.ConnHTTP) {
 				fmt.Println(err.Error())
 			}
 			fmt.Printf("\n打开了视频\n%s\n", data.Title)
+			// 若处于监听状态则采集
+			listenMu.RLock()
+			listening := isListening
+			listenMu.RUnlock()
+			if listening {
+				store.addOrUpdate(data)
+			}
 			headers := http.Header{}
 			headers.Set("Content-Type", "application/json")
 			headers.Set("__debug", "fake_resp")
