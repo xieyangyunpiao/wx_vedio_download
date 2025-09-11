@@ -6,7 +6,7 @@ toolchain go1.23.4
 
 require (
 	github.com/fatih/color v1.17.0
-	github.com/qtgolang/SunnyNet v1.3.0
+	github.com/qtgolang/SunnyNet v1.2.9
 	github.com/spf13/cobra v1.9.1
 )
 
