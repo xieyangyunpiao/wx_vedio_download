@@ -45,6 +45,7 @@ function __wx_channel_loading() {
   };
 }
 function __wx_log(msg) {
+  // 同步到后端控制台
   fetch("/__wx_channels_api/tip", {
     method: "POST",
     headers: {
@@ -52,6 +53,16 @@ function __wx_log(msg) {
     },
     body: JSON.stringify(msg),
   });
+  // 同步到面板状态区
+  try {
+    if (window.__wx_panel__ && window.__wx_panel__.setStatus) {
+      if (typeof msg === "string") {
+        window.__wx_panel__.setStatus(msg, false);
+      } else if (msg && typeof msg === "object") {
+        window.__wx_panel__.setStatus(msg.msg || "", !!msg.replace);
+      }
+    }
+  } catch (e) {}
 }
 function __wx_channels_video_decrypt(t, e, p) {
   for (
@@ -405,6 +416,155 @@ var __wx_channels_store__ = {
   keys: {},
   buffers: [],
 };
+// 悬浮面板
+(function createFloatingPanel() {
+  if (window.__wx_panel__) return;
+  var panel = document.createElement("div");
+  var style = document.createElement("style");
+  style.textContent = 
+    ".wx-panel{position:fixed;right:16px;bottom:24px;z-index:2147483647;"+
+    "width:320px;background:rgba(255,255,255,.95);backdrop-filter:saturate(180%) blur(10px);"+
+    "box-shadow:0 8px 24px rgba(0,0,0,.15);border-radius:12px;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;"+
+    "color:#1f2328;overflow:hidden;border:1px solid rgba(0,0,0,.06)}"+
+    ".wx-panel.dark{background:rgba(36,36,36,.9);color:#e6e6e6;border-color:rgba(255,255,255,.08)}"+
+    ".wx-panel-header{cursor:move;padding:10px 12px;font-weight:600;display:flex;align-items:center;gap:8px;background:transparent}"+
+    ".wx-panel-title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"+
+    ".wx-panel-toggle{border:none;background:transparent;color:inherit;font-size:16px;cursor:pointer}"+
+    ".wx-panel-body{padding:10px 12px;display:flex;flex-direction:column;gap:8px}"+
+    ".wx-row{display:flex;gap:8px;align-items:center}"+
+    ".wx-row .grow{flex:1}"+
+    ".wx-input, .wx-select{width:100%;padding:6px 8px;border-radius:8px;border:1px solid #d0d7de;background:#fff;color:inherit}"+
+    ".dark .wx-input, .dark .wx-select{background:#2a2a2a;border-color:#3a3a3a}"+
+    ".wx-btn{padding:6px 10px;border-radius:8px;border:1px solid #1f6feb;background:#1f883d;color:#fff;cursor:pointer}"+
+    ".wx-btn.secondary{background:#0969da;border-color:#0969da}"+
+    ".wx-btn.ghost{background:transparent;color:inherit;border-color:#d0d7de}"+
+    ".dark .wx-btn.ghost{border-color:#3a3a3a}"+
+    ".wx-status{min-height:20px;font-size:12px;color:#57606a}.dark .wx-status{color:#9ea7b3}";
+  var html = ''+
+    '<div class="wx-panel" id="wx-panel">'+
+      '<div class="wx-panel-header" id="wx-panel-header">'+
+        '<div class="wx-panel-title" id="wx-panel-title">视频号下载</div>'+
+        '<button class="wx-panel-toggle" id="wx-panel-collapse">▾</button>'+
+      '</div>'+
+      '<div class="wx-panel-body" id="wx-panel-body">'+
+        '<div class="wx-row">'+
+          '<select class="wx-select grow" id="wx-spec"></select>'+
+        '</div>'+
+        '<div class="wx-row">'+
+          '<button class="wx-btn" id="wx-download">下载</button>'+
+          '<button class="wx-btn secondary" id="wx-download-cur">当前缓冲</button>'+
+        '</div>'+
+        '<div class="wx-row">'+
+          '<button class="wx-btn ghost" id="wx-print">打印命令</button>'+
+          '<button class="wx-btn ghost" id="wx-cover">下载封面</button>'+
+          '<button class="wx-btn ghost" id="wx-copy">复制链接</button>'+
+        '</div>'+
+        '<div class="wx-status" id="wx-status"></div>'+
+      '</div>'+
+    '</div>';
+  panel.innerHTML = html;
+  document.head.appendChild(style);
+  document.body.appendChild(panel);
+
+  var root = document.getElementById("wx-panel");
+  var header = document.getElementById("wx-panel-header");
+  var body = document.getElementById("wx-panel-body");
+  var title = document.getElementById("wx-panel-title");
+  var status = document.getElementById("wx-status");
+  var specSel = document.getElementById("wx-spec");
+  var btnDL = document.getElementById("wx-download");
+  var btnCur = document.getElementById("wx-download-cur");
+  var btnPrint = document.getElementById("wx-print");
+  var btnCover = document.getElementById("wx-cover");
+  var btnCopy = document.getElementById("wx-copy");
+  var btnCollapse = document.getElementById("wx-panel-collapse");
+
+  // 拖动
+  (function enableDrag(){
+    var sx, sy, ox, oy, dragging = false;
+    header.addEventListener("mousedown", function(e){
+      dragging = true; sx = e.clientX; sy = e.clientY;
+      var rect = root.getBoundingClientRect(); ox = rect.left; oy = rect.top;
+      e.preventDefault();
+    });
+    window.addEventListener("mousemove", function(e){
+      if(!dragging) return;
+      var dx = e.clientX - sx; var dy = e.clientY - sy;
+      root.style.left = Math.max(8, ox + dx) + "px";
+      root.style.top = Math.max(8, oy + dy) + "px";
+      root.style.right = "auto"; root.style.bottom = "auto";
+    });
+    window.addEventListener("mouseup", function(){ dragging = false; });
+  })();
+
+  // 收起
+  var collapsed = false;
+  btnCollapse.addEventListener("click", function(){
+    collapsed = !collapsed;
+    body.style.display = collapsed ? "none" : "flex";
+    btnCollapse.textContent = collapsed ? "▸" : "▾";
+  });
+
+  function bestSpec(specs){
+    try{ return __wx_select_best_spec__(specs); }catch(e){ return null; }
+  }
+  function syncProfile(){
+    var p = window.__wx_channels_store__ && window.__wx_channels_store__.profile;
+    if(!p){ title.textContent = "视频号下载"; specSel.innerHTML = ""; return; }
+    title.textContent = p.title || p.id || "视频号下载";
+    var specs = Array.isArray(p.spec) ? p.spec.slice() : [];
+    var cur = specSel.value;
+    specSel.innerHTML = "";
+    if (specs.length === 0) {
+      var opt = document.createElement("option"); opt.value = ""; opt.textContent = "原始"; specSel.appendChild(opt);
+    } else {
+      specs.forEach(function(s){
+        var name = s.fileFormat || (s.width+"x"+s.height) || "spec";
+        var opt = document.createElement("option");
+        opt.value = s.fileFormat || ""; opt.textContent = name;
+        specSel.appendChild(opt);
+      });
+    }
+    if (cur) specSel.value = cur;
+  }
+  setInterval(syncProfile, 1000);
+
+  function pickSpec(){
+    var p = window.__wx_channels_store__.profile; if(!p) return null;
+    var val = specSel.value;
+    if (!val) return bestSpec(p.spec || []);
+    var found = (p.spec||[]).find(function(s){ return (s.fileFormat||"") === val; });
+    return found || bestSpec(p.spec||[]);
+  }
+
+  btnDL.addEventListener("click", function(){
+    var p = window.__wx_channels_store__.profile; if(!p) return;
+    var s = pickSpec();
+    __wx_channels_handle_click_download__(s);
+  });
+  btnCur.addEventListener("click", function(){ __wx_channels_download_cur__(); });
+  btnPrint.addEventListener("click", function(){ __wx_channels_handle_print_download_command(); });
+  btnCover.addEventListener("click", function(){ __wx_channels_handle_download_cover(); });
+  btnCopy.addEventListener("click", function(){ __wx_channels_handle_copy__(); });
+
+  window.__wx_panel__ = {
+    setStatus: function(text, replace){
+      if(!status) return;
+      if(replace){ status.textContent = text; return; }
+      status.textContent = (status.textContent ? status.textContent+"\n" : "") + text;
+    }
+  };
+})();
+
+// 页面双击触发下载（最佳清晰度）
+document.addEventListener("dblclick", function(){
+  try {
+    var p = window.__wx_channels_store__ && window.__wx_channels_store__.profile;
+    if(!p) return;
+    var s = __wx_select_best_spec__(p.spec || []);
+    __wx_channels_handle_click_download__(s);
+  } catch(e) {}
+}, true);
 // 自动下载去重缓存
 var __wx_channels_auto_downloaded__ = {};
 // 选择最佳清晰度规格（按分辨率*比特率排序）
