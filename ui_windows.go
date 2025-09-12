@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -46,6 +47,10 @@ var (
 	procDrawTextW        = user32.NewProc("DrawTextW")
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 	procSetBkMode        = gdi32.NewProc("SetBkMode")
+	procCreateFontW      = gdi32.NewProc("CreateFontW")
+	procGetStockObject   = gdi32.NewProc("GetStockObject")
+	procSetBkColor       = gdi32.NewProc("SetBkColor")
+	procRoundRect        = gdi32.NewProc("RoundRect")
 )
 
 const (
@@ -55,6 +60,7 @@ const (
 	WM_DESTROY          = 0x0002
 	WM_COMMAND          = 0x0111
 	WM_TIMER            = 0x0113
+	WM_PAINT            = 0x000F
 
 	BN_CLICKED = 0
 	LBN_DBLCLK = 2
@@ -85,6 +91,8 @@ const (
 	LVM_DELETEALLITEMS           = LVM_FIRST + 9
 	LVM_GETITEMRECT              = LVM_FIRST + 14
 	LVM_HITTEST                  = LVM_FIRST + 18
+	LVM_GETITEMCOUNT             = LVM_FIRST + 4
+	LVM_GETNEXTITEM              = LVM_FIRST + 12
 
 	WM_NOTIFY      = 0x004E
 	WM_DRAWITEM    = 0x002B
@@ -104,6 +112,14 @@ const (
 	SWP_NOSIZE     = 0x0001
 	SWP_NOZORDER   = 0x0004
 	SWP_SHOWWINDOW = 0x0040
+
+	LVM_GETITEMTEXTW = LVM_FIRST + 115
+
+	// ListView item states
+	LVIS_SELECTED = 0x0002
+
+	// GDI stock objects
+	NULL_BRUSH = 5
 )
 
 type WndClassEx struct {
@@ -182,6 +198,7 @@ const (
 	LVCF_WIDTH   = 0x0002
 	LVCF_SUBITEM = 0x0008
 	LVIF_TEXT    = 0x0001
+	LVIF_STATE   = 0x0008
 )
 
 type DRAWITEMSTRUCT struct {
@@ -204,8 +221,11 @@ type LVHITTESTINFO struct {
 }
 
 var (
-	mainHWND syscall.Handle
-	listHWND syscall.Handle
+	mainHWND      syscall.Handle
+	listHWND      syscall.Handle
+	statusHWND    syscall.Handle
+	listenBtnHWND syscall.Handle
+	stopBtnHWND   syscall.Handle
 )
 
 func utf16Ptr(s string) *uint16 { return syscall.StringToUTF16Ptr(s) }
@@ -244,51 +264,66 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 	case WM_COMMAND:
 		ctrlID := uint16(wparam & 0xFFFF)
 		switch ctrlID {
-		case 1001:
+		case 1001: // 开始监听
 			listenMu.Lock()
 			isListening = true
 			listenMu.Unlock()
-		case 1002:
+			updateStatus("监听已启动")
+			// 更新按钮状态
+			procSetWindowTextW.Call(uintptr(listenBtnHWND), uintptr(unsafe.Pointer(utf16Ptr("监听中..."))))
+			procSetWindowTextW.Call(uintptr(stopBtnHWND), uintptr(unsafe.Pointer(utf16Ptr("停止监听"))))
+		case 1002: // 停止监听
 			listenMu.Lock()
 			isListening = false
 			listenMu.Unlock()
-		case 1003:
-			// 退出按钮已移除，不执行
+			updateStatus("监听已停止")
+			// 更新按钮状态
+			procSetWindowTextW.Call(uintptr(listenBtnHWND), uintptr(unsafe.Pointer(utf16Ptr("开始监听"))))
+			procSetWindowTextW.Call(uintptr(stopBtnHWND), uintptr(unsafe.Pointer(utf16Ptr("已停止"))))
 		case 1004:
 			// handled in WM_NOTIFY for subitem click
 		}
 		return 0
 	case WM_NOTIFY:
-		// handle listview clicks on the "下载"列
+		// 响应 ListView 的点击和双击事件，确保"下载"按钮可用
 		nm := (*NMITEMACTIVATE)(unsafe.Pointer(lparam))
 		if nm.hdr.idFrom == 1004 {
 			fmt.Printf("收到 ListView 通知消息，代码: %d\n", nm.hdr.code)
-			// NM_CLICK == 0xFFFFFFFE, NM_DBLCLK == 0xFFFFFFFD
-			if nm.hdr.code == 0xFFFFFFFE || nm.hdr.code == 0xFFFFFFFD {
-				i := nm.iItem
-				sub := nm.iSubItem
-				fmt.Printf("点击项目: %d, 子项: %d\n", i, sub)
-				// 支持点击下载列或双击任意位置
-				if (i >= 0 && sub == 1) || (i >= 0 && nm.hdr.code == 0xFFFFFFFD) {
-					profiles := store.list()
-					if int(i) < len(profiles) {
-						p := profiles[i]
-						fn := p.Title
-						if fn == "" {
-							fn = p.NonceId
-						}
+			i := nm.iItem
+			sub := nm.iSubItem
+			fmt.Printf("点击项目: %d, 子项: %d\n", i, sub)
+			// 只要点击有效行（i >= 0），都允许下载
+			if i >= 0 {
+				profiles := store.list()
+				if int(i) < len(profiles) {
+					p := profiles[i]
+					fn := p.Title
+					if fn == "" {
+						fn = p.NonceId
+					}
+					if fn == "" && p.URL != "" {
+						u := p.URL
+						parts := strings.Split(u, "/")
+						fn = parts[len(parts)-1]
 						if fn == "" {
 							fn = strconv.Itoa(int(time.Now().Unix()))
 						}
-						fmt.Printf("开始下载视频: %s\n", fn)
-						key := 0
-						if p.Key != "" {
-							if v, err := strconv.Atoi(p.Key); err == nil {
-								key = v
-							}
-						}
-						go download_command(DownloadCommandArgs{URL: p.URL, DecryptKey: key, Filename: fn + ".mp4"})
 					}
+					if fn == "" {
+						fn = strconv.Itoa(int(time.Now().Unix()))
+					}
+					fmt.Printf("开始下载视频: %s\n", fn)
+					updateStatus(fmt.Sprintf("正在下载: %s", fn))
+					key := 0
+					if p.Key != "" {
+						if v, err := strconv.Atoi(p.Key); err == nil {
+							key = v
+						}
+					}
+					go func() {
+						download_command(DownloadCommandArgs{URL: p.URL, DecryptKey: key, Filename: fn + ".mp4"})
+						updateStatus(fmt.Sprintf("下载完成: %s", fn))
+					}()
 				}
 			}
 		}
@@ -298,9 +333,21 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 			refreshList()
 		}
 		return 0
+	case WM_DRAWITEM:
+		dis := (*DRAWITEMSTRUCT)(unsafe.Pointer(lparam))
+		if dis.CtlID == 1004 { // ListView
+			drawButton(dis)
+			return 1
+		}
 	}
 	r, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wparam, lparam)
 	return r
+}
+
+func updateStatus(text string) {
+	if statusHWND != 0 {
+		procSetWindowTextW.Call(uintptr(statusHWND), uintptr(unsafe.Pointer(utf16Ptr(text))))
+	}
 }
 
 // minimal desktop UI with controls
@@ -320,14 +367,14 @@ func startDesktopUI() {
 		lpfnWndProc:   syscall.NewCallback(wndProc),
 		hInstance:     hInst,
 		hCursor:       syscall.Handle(cur),
-		hbrBackground: syscall.Handle(6), // COLOR_WINDOW+1
+		hbrBackground: syscall.Handle(15), // COLOR_BTNFACE+1
 		lpszClassName: className,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	title := utf16Ptr("视频号下载控制台")
+	title := utf16Ptr("老斜的微信视频号下载器")
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)), WS_OVERLAPPEDWINDOW,
-		CW_USEDEFAULT, CW_USEDEFAULT, 760, 480, 0, 0, uintptr(hInst), 0)
+		CW_USEDEFAULT, CW_USEDEFAULT, 1000, 600, 0, 0, uintptr(hInst), 0)
 	if hwnd == 0 {
 		msg := utf16Ptr("创建窗口失败")
 		cap := utf16Ptr("错误")
@@ -341,8 +388,8 @@ func startDesktopUI() {
 	sh, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
 	screenW := int32(sw)
 	screenH := int32(sh)
-	winW := int32(760)
-	winH := int32(480)
+	winW := int32(1000)
+	winH := int32(600)
 	x := (screenW - winW) / 2
 	y := (screenH - winH) / 2
 	if x < 0 {
@@ -361,17 +408,29 @@ func startDesktopUI() {
 		procSetWindowPos.Call(hwnd, 0, 0, 0, uintptr(winW), uintptr(winH), SWP_NOZORDER|SWP_SHOWWINDOW)
 	}
 
-	// 创建两个按钮（开始/结束监听），不再创建“退出程序”按钮
-	_ = syscall.Handle(createChild("BUTTON", "开始监听", 20, 20, 100, 28, mainHWND, 1001))
-	_ = syscall.Handle(createChild("BUTTON", "结束监听", 140, 20, 100, 28, mainHWND, 1002))
+	// 创建两个按钮（开始/结束监听）
+	listenBtnHWND = createChild("BUTTON", "开始监听", 20, 50, 100, 30, mainHWND, 1001)
+	stopBtnHWND = createChild("BUTTON", "停止监听", 130, 50, 100, 30, mainHWND, 1002)
+
+	// 为按钮设置更好的字体
+	btnFont, _, _ := procCreateFontW.Call(30, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	procSendMessageW.Call(uintptr(listenBtnHWND), 0x0030, btnFont, 0)
+	procSendMessageW.Call(uintptr(stopBtnHWND), 0x0030, btnFont, 0)
+
+	// 状态栏
+	statusHWND = createChild("STATIC", "就绪", 20, 430, 760, 20, mainHWND, 1006)
+	// 状态栏字体
+	statusFont, _, _ := procCreateFontW.Call(22, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	procSendMessageW.Call(uintptr(statusHWND), 0x0030, statusFont, 0)
+
 	// 列表视图（带 操作 列）
-	listHWND = syscall.Handle(createChild("SysListView32", "", 20, 60, 700, 360, mainHWND, 1004))
+	listHWND = createChild("SysListView32", "", 20, 90, 760, 330, mainHWND, 1004)
 	// 设置扩展样式
 	procSendMessageW.Call(uintptr(listHWND), LVM_SETEXTENDEDLISTVIEWSTYLE, 0, uintptr(LVS_EX_FULLROWSELECT|LVS_EX_GRIDLINES))
 	// 插入两列：标题、操作
-	col0 := LVCOLUMN{Mask: LVCF_TEXT | LVCF_WIDTH, Cx: 520, PszText: utf16Ptr("视频标题")}
+	col0 := LVCOLUMN{Mask: LVCF_TEXT | LVCF_WIDTH, Cx: 600, PszText: utf16Ptr("视频标题")}
 	procSendMessageW.Call(uintptr(listHWND), LVM_INSERTCOLUMNW, 0, uintptr(unsafe.Pointer(&col0)))
-	col1 := LVCOLUMN{Mask: LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM, Cx: 120, PszText: utf16Ptr("下载"), ISubItem: 1}
+	col1 := LVCOLUMN{Mask: LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM, Cx: 120, PszText: utf16Ptr("操作"), ISubItem: 1}
 	procSendMessageW.Call(uintptr(listHWND), LVM_INSERTCOLUMNW, 1, uintptr(unsafe.Pointer(&col1)))
 
 	// 添加调试：强制刷新一次列表
@@ -384,13 +443,14 @@ func startDesktopUI() {
 	procSetFocus.Call(hwnd)
 
 	// 定时刷新列表
-	procSetTimer.Call(uintptr(mainHWND), 1, 1200, 0)
+	procSetTimer.Call(uintptr(mainHWND), 1, 1000, 0)
 
 	// 默认开启监听，并触发一次初始刷新
 	listenMu.Lock()
 	isListening = true
 	listenMu.Unlock()
 	fmt.Printf("监听状态已设置为: %v\n", isListening)
+	updateStatus("监听已启动")
 	refreshList()
 
 	var m Msg
@@ -405,7 +465,7 @@ func startDesktopUI() {
 	procKillTimer.Call(uintptr(mainHWND), 1)
 }
 
-func createChild(cls, text string, x, y, w, h int, parent syscall.Handle, id uint16) uintptr {
+func createChild(cls, text string, x, y, w, h int, parent syscall.Handle, id uint16) syscall.Handle {
 	clsPtr := utf16Ptr(cls)
 	txtPtr := utf16Ptr(text)
 	style := uint32(WS_CHILD | WS_VISIBLE)
@@ -415,30 +475,67 @@ func createChild(cls, text string, x, y, w, h int, parent syscall.Handle, id uin
 	if cls == "SysListView32" {
 		style |= LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER
 	}
+	if cls == "BUTTON" {
+		style |= 0x0001 // BS_PUSHBUTTON
+	}
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(clsPtr)), uintptr(unsafe.Pointer(txtPtr)), uintptr(style), uintptr(x), uintptr(y), uintptr(w), uintptr(h), uintptr(parent), uintptr(id), 0, 0)
-	return hwnd
+	return syscall.Handle(hwnd)
 }
 
 // drawButton draws a custom button in the ListView
 func drawButton(dis *DRAWITEMSTRUCT) {
-	// Create button brush (light blue)
-	brush, _, _ := procCreateSolidBrush.Call(0x00C0C0FF) // RGB(255, 192, 192)
-	defer procDeleteObject.Call(brush)
+	// 计算圆角矩形区域
+	left := int(dis.RcItem.Left + 2)
+	top := int(dis.RcItem.Top + 2)
+	right := int(dis.RcItem.Right - 2)
+	bottom := int(dis.RcItem.Bottom - 2)
+	height := bottom - top
 
-	// Select brush and draw rectangle
-	oldBrush, _, _ := procSelectObject.Call(uintptr(dis.HDC), brush)
+	// 创建画笔和画刷
+	backgroundBrush, _, _ := procCreateSolidBrush.Call(0x00FFD700) // 金色背景
+	defer procDeleteObject.Call(backgroundBrush)
+
+	borderBrush, _, _ := procCreateSolidBrush.Call(0x00B8860B) // 深金色边框
+	defer procDeleteObject.Call(borderBrush)
+
+	// 选择画刷
+	oldBrush, _, _ := procSelectObject.Call(uintptr(dis.HDC), backgroundBrush)
 	defer procSelectObject.Call(uintptr(dis.HDC), oldBrush)
 
-	// Draw button rectangle
-	procRectangle.Call(uintptr(dis.HDC),
-		uintptr(dis.RcItem.Left+2), uintptr(dis.RcItem.Top+2),
-		uintptr(dis.RcItem.Right-2), uintptr(dis.RcItem.Bottom-2))
+	// 选择画笔
+	oldPen, _, _ := procSelectObject.Call(uintptr(dis.HDC), borderBrush)
+	defer procSelectObject.Call(uintptr(dis.HDC), oldPen)
 
-	// Set text color and background mode
-	procSetTextColor.Call(uintptr(dis.HDC), 0x00000000) // Black text
+	// 绘制圆角矩形
+	procRoundRect.Call(
+		uintptr(dis.HDC),
+		uintptr(left),
+		uintptr(top),
+		uintptr(right),
+		uintptr(bottom),
+		uintptr(height/2), // 圆角宽度
+		uintptr(height/2)) // 圆角高度
+
+	// 恢复默认画笔和画刷
+	defaultBrush, _, _ := procGetStockObject.Call(NULL_BRUSH)
+	procSelectObject.Call(uintptr(dis.HDC), defaultBrush)
+	procSelectObject.Call(uintptr(dis.HDC), oldPen)
+
+	// 设置文本颜色和背景模式
+	procSetTextColor.Call(uintptr(dis.HDC), 0x00000000) // 黑色文字
 	procSetBkMode.Call(uintptr(dis.HDC), TRANSPARENT)
 
-	// Draw "下载" text
+	// 创建字体
+	font, _, _ := procCreateFontW.Call(
+		14, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0,
+		uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	defer procDeleteObject.Call(font)
+
+	// 选择字体
+	oldFont, _, _ := procSelectObject.Call(uintptr(dis.HDC), font)
+	defer procSelectObject.Call(uintptr(dis.HDC), oldFont)
+
+	// 绘制"下载"文本
 	text := utf16Ptr("下载")
 	rect := dis.RcItem
 	rect.Left += 4
@@ -448,5 +545,5 @@ func drawButton(dis *DRAWITEMSTRUCT) {
 	procDrawTextW.Call(uintptr(dis.HDC),
 		uintptr(unsafe.Pointer(text)), uintptr(0xFFFFFFFF),
 		uintptr(unsafe.Pointer(&rect)),
-		0x00000001|0x00000004) // DT_CENTER | DT_VCENTER
+		0x00000001|0x00000004|0x00000200) // DT_CENTER | DT_VCENTER | DT_SINGLELINE
 }
