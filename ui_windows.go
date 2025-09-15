@@ -396,7 +396,7 @@ func startDesktopUI() {
 
 	title := utf16Ptr("老斜的微信视频号下载器")
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)), WS_OVERLAPPEDWINDOW,
-		CW_USEDEFAULT, CW_USEDEFAULT, 1000, 600, 0, 0, uintptr(hInst), 0)
+		CW_USEDEFAULT, CW_USEDEFAULT, 1200, 700, 0, 0, uintptr(hInst), 0)
 	if hwnd == 0 {
 		msg := utf16Ptr("创建窗口失败")
 		cap := utf16Ptr("错误")
@@ -410,8 +410,8 @@ func startDesktopUI() {
 	sh, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
 	screenW := int32(sw)
 	screenH := int32(sh)
-	winW := int32(1000)
-	winH := int32(600)
+	winW := int32(1200)
+	winH := int32(700)
 	x := (screenW - winW) / 2
 	y := (screenH - winH) / 2
 	if x < 0 {
@@ -431,27 +431,27 @@ func startDesktopUI() {
 	}
 
 	// 创建按钮（开始/结束监听，下载）
-	listenBtnHWND = createChild("BUTTON", "开始监听", 20, 50, 100, 30, mainHWND, 1001)
-	stopBtnHWND = createChild("BUTTON", "停止监听", 130, 50, 100, 30, mainHWND, 1002)
-	downloadBtnHWND = createChild("BUTTON", "下载选中", 240, 50, 100, 30, mainHWND, 1003)
+	listenBtnHWND = createChild("BUTTON", "开始监听", 30, 70, 150, 50, mainHWND, 1001)
+	stopBtnHWND = createChild("BUTTON", "停止监听", 200, 70, 150, 50, mainHWND, 1002)
+	downloadBtnHWND = createChild("BUTTON", "下载选中", 370, 70, 150, 50, mainHWND, 1003)
 
 	// 为按钮设置更好的字体
-	btnFont, _, _ := procCreateFontW.Call(30, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	btnFont, _, _ := procCreateFontW.Call(36, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(listenBtnHWND), 0x0030, btnFont, 0)
 	procSendMessageW.Call(uintptr(stopBtnHWND), 0x0030, btnFont, 0)
 	procSendMessageW.Call(uintptr(downloadBtnHWND), 0x0030, btnFont, 0)
 
 	// 状态栏
-	statusHWND = createChild("STATIC", "就绪", 20, 430, 760, 20, mainHWND, 1006)
+	statusHWND = createChild("STATIC", "就绪", 30, 580, 900, 30, mainHWND, 1006)
 	// 状态栏字体
-	statusFont, _, _ := procCreateFontW.Call(22, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	statusFont, _, _ := procCreateFontW.Call(28, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(statusHWND), 0x0030, statusFont, 0)
 
 	// 列表框
-	listHWND = createChild("LISTBOX", "", 20, 90, 760, 330, mainHWND, 1004)
+	listHWND = createChild("LISTBOX", "", 30, 140, 1000, 420, mainHWND, 1004)
 	
 	// 为列表框设置字体
-	listFont, _, _ := procCreateFontW.Call(18, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	listFont, _, _ := procCreateFontW.Call(24, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(listHWND), 0x0030, listFont, 0)
 
 	// 添加调试：强制刷新一次列表

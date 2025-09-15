@@ -211,7 +211,6 @@ func root_command(args RootCommandArg) {
 	}()
 
 	fmt.Printf("\nv" + version)
-	fmt.Printf("\n问题反馈 https://github.com/ltaoo/wx_channels_download/issues\n")
 	existing, err1 := certificate.CheckHasCertificate(RootCertificateName)
 	if err1 != nil {
 		fmt.Printf("\nERROR %v\v", err1.Error())
