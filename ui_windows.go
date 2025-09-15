@@ -53,7 +53,7 @@ var (
 	procSetBkColor       = gdi32.NewProc("SetBkColor")
 	procRoundRect        = gdi32.NewProc("RoundRect")
 	// Shell functions for folder browser
-	procSHBrowseForFolderW = shell32.NewProc("SHBrowseForFolderW")
+	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
 	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
 )
 
@@ -71,6 +71,18 @@ const (
 
 	WS_CHILD   = 0x40000000
 	WS_VISIBLE = 0x10000000
+
+	// Static control styles
+	SS_LEFT        = 0x00000000
+	SS_CENTER      = 0x00000001
+	SS_RIGHT       = 0x00000002
+	SS_CENTERIMAGE = 0x00000200
+
+	// Static control styles for button-like appearance
+	SS_SIMPLE      = 0x0000000B
+	SS_ETCHEDHORZ  = 0x00000010
+	SS_ETCHEDVERT  = 0x00000011
+	SS_ETCHEDFRAME = 0x00000012
 
 	LB_RESETCONTENT = 0x0184
 	LB_ADDSTRING    = 0x0180
@@ -236,11 +248,11 @@ type BROWSEINFOW struct {
 }
 
 var (
-	mainHWND      syscall.Handle
-	listHWND      syscall.Handle
-	statusHWND    syscall.Handle
-	listenBtnHWND syscall.Handle
-	stopBtnHWND   syscall.Handle
+	mainHWND        syscall.Handle
+	listHWND        syscall.Handle
+	statusHWND      syscall.Handle
+	listenBtnHWND   syscall.Handle
+	stopBtnHWND     syscall.Handle
 	downloadBtnHWND syscall.Handle
 )
 
@@ -254,7 +266,7 @@ func refreshList() {
 	procSendMessageW.Call(uintptr(listHWND), LB_RESETCONTENT, 0, 0)
 	profiles := store.list()
 	fmt.Printf("刷新列表，共 %d 个视频\n", len(profiles))
-	
+
 	// 添加详细调试信息
 	for i, p := range profiles {
 		name := p.Title
@@ -265,11 +277,11 @@ func refreshList() {
 			name = p.URL
 		}
 		fmt.Printf("视频 %d: Title='%s', NonceId='%s', URL='%s'\n", i, p.Title, p.NonceId, p.URL)
-		
+
 		// Add item to listbox
 		procSendMessageW.Call(uintptr(listHWND), LB_ADDSTRING, 0, uintptr(unsafe.Pointer(utf16Ptr(name))))
 	}
-	
+
 	// 验证列表项目数量
 	// count, _, _ := procSendMessageW.Call(uintptr(listHWND), 0x018B, 0, 0) // LB_GETCOUNT
 	// fmt.Printf("ListBox 中的项目数量: %d\n", int(count))
@@ -335,9 +347,9 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 						// 弹出文件夹选择对话框
 						downloadPath := selectDownloadFolder()
 						download_command(DownloadCommandArgs{
-							URL: p.URL, 
-							DecryptKey: key, 
-							Filename: fn + ".mp4",
+							URL:          p.URL,
+							DecryptKey:   key,
+							Filename:     fn + ".mp4",
 							DownloadPath: downloadPath,
 						})
 						if downloadPath != "" {
@@ -384,9 +396,9 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 							// 弹出文件夹选择对话框
 							downloadPath := selectDownloadFolder()
 							download_command(DownloadCommandArgs{
-								URL: p.URL, 
-								DecryptKey: key, 
-								Filename: fn + ".mp4",
+								URL:          p.URL,
+								DecryptKey:   key,
+								Filename:     fn + ".mp4",
 								DownloadPath: downloadPath,
 							})
 							if downloadPath != "" {
@@ -414,18 +426,18 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 func selectDownloadFolder() string {
 	// 使用 Windows API 打开文件夹选择对话框
 	bi := BROWSEINFOW{
-		hwndOwner:      mainHWND,
-		lpszTitle:      syscall.StringToUTF16Ptr("选择下载目录"),
-		ulFlags:        0x00000040, // BIF_NEWDIALOGSTYLE
+		hwndOwner: mainHWND,
+		lpszTitle: syscall.StringToUTF16Ptr("选择下载目录"),
+		ulFlags:   0x00000040, // BIF_NEWDIALOGSTYLE
 	}
-	
+
 	ret, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
 	if ret == 0 {
 		// 用户取消了选择或出现错误
 		procSetForegroundWnd.Call(uintptr(mainHWND))
-		return "" 
+		return ""
 	}
-	
+
 	// 获取选择的路径
 	pathBuffer := make([]uint16, 260)
 	success, _, _ := procSHGetPathFromIDListW.Call(ret, uintptr(unsafe.Pointer(&pathBuffer[0])))
@@ -437,17 +449,17 @@ func selectDownloadFolder() string {
 		procSetForegroundWnd.Call(uintptr(mainHWND))
 		return ""
 	}
-	
+
 	path := syscall.UTF16ToString(pathBuffer)
-	
+
 	// 释放内存
 	ole32 := syscall.NewLazyDLL("ole32.dll")
 	procCoTaskMemFree := ole32.NewProc("CoTaskMemFree")
 	procCoTaskMemFree.Call(ret)
-	
+
 	// 将焦点返回主窗口
 	procSetForegroundWnd.Call(uintptr(mainHWND))
-	
+
 	return path
 }
 
@@ -480,8 +492,9 @@ func startDesktopUI() {
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title := utf16Ptr("老斜的微信视频号下载器")
+	// 增加窗口高度以适应免责声明文本
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)), WS_OVERLAPPEDWINDOW,
-		CW_USEDEFAULT, CW_USEDEFAULT, 1200, 700, 0, 0, uintptr(hInst), 0)
+		CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800, 0, 0, uintptr(hInst), 0)
 	if hwnd == 0 {
 		msg := utf16Ptr("创建窗口失败")
 		cap := utf16Ptr("错误")
@@ -496,7 +509,7 @@ func startDesktopUI() {
 	screenW := int32(sw)
 	screenH := int32(sh)
 	winW := int32(1200)
-	winH := int32(700)
+	winH := int32(800) // 增加窗口高度
 	x := (screenW - winW) / 2
 	y := (screenH - winH) / 2
 	if x < 0 {
@@ -518,33 +531,53 @@ func startDesktopUI() {
 	// 创建按钮（开始/结束监听，下载）
 	listenBtnHWND = createChild("BUTTON", "开始监听", 30, 70, 150, 50, mainHWND, 1001)
 	stopBtnHWND = createChild("BUTTON", "停止监听", 200, 70, 150, 50, mainHWND, 1002)
-	downloadBtnHWND = createChild("BUTTON", "下载选中", 370, 70, 150, 50, mainHWND, 1003)
+	//downloadBtnHWND = createChild("BUTTON", "下载选中", 370, 70, 150, 50, mainHWND, 1003)
 
 	// 为按钮设置更好的字体
 	btnFont, _, _ := procCreateFontW.Call(36, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(listenBtnHWND), 0x0030, btnFont, 0)
 	procSendMessageW.Call(uintptr(stopBtnHWND), 0x0030, btnFont, 0)
-	procSendMessageW.Call(uintptr(downloadBtnHWND), 0x0030, btnFont, 0)
+	//procSendMessageW.Call(uintptr(downloadBtnHWND), 0x0030, btnFont, 0)
 
 	// 状态栏
-	statusHWND = createChild("STATIC", "就绪", 30, 580, 900, 30, mainHWND, 1006)
+	statusHWND = createChild("STATIC", "就绪", 30, 480, 1100, 40, mainHWND, 1006)
 	// 状态栏字体
 	statusFont, _, _ := procCreateFontW.Call(28, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(statusHWND), 0x0030, statusFont, 0)
 
-	// 列表框
-	listHWND = createChild("LISTBOX", "", 30, 140, 1000, 420, mainHWND, 1004)
-	
+	// 列表框 - 调整高度以适应窗口变化
+	listHWND = createChild("LISTBOX", "", 30, 140, 1100, 320, mainHWND, 1004)
+
 	// 为列表框设置字体
-	listFont, _, _ := procCreateFontW.Call(24, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	listFont, _, _ := procCreateFontW.Call(32, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
 	procSendMessageW.Call(uintptr(listHWND), 0x0030, listFont, 0)
+
+	// 添加免责声明文本
+	disclaimerText := "本项目仅用于技术交流学习和研究的目的\n请遵守法律法规,请勿用作任何非法用途\n否则造成一切后果自负\n若您下载并使用即视为您知晓并同意"
+	// 创建具有垂直居中和多行文本支持的静态控件
+	// 使用 WS_CHILD | WS_VISIBLE | SS_LEFT 样式保持换行
+	disclaimerHWND, _, _ := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(utf16Ptr("STATIC"))),
+		uintptr(unsafe.Pointer(utf16Ptr(disclaimerText))),
+		WS_CHILD|WS_VISIBLE|SS_CENTER,
+		uintptr(30),
+		uintptr(560),
+		uintptr(1100),
+		uintptr(140),
+		uintptr(mainHWND),
+		uintptr(1007),
+		0, 0,
+	)
+	// 设置免责声明字体，使用更大的字体
+	disclaimerFont, _, _ := procCreateFontW.Call(30, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))))
+	procSendMessageW.Call(disclaimerHWND, 0x0030, disclaimerFont, 0)
 
 	// 添加调试：强制刷新一次列表
 	fmt.Println("面板已启动，开始监听视频...")
 
 	procShowWindow.Call(hwnd, SW_SHOW)
 	procUpdateWindow.Call(hwnd)
-	procBringWindowToTop.Call(hwnd)
 	procSetForegroundWnd.Call(hwnd)
 	procSetFocus.Call(hwnd)
 
@@ -557,18 +590,24 @@ func startDesktopUI() {
 	listenMu.Unlock()
 	fmt.Printf("监听状态已设置为: %v\n", isListening)
 	updateStatus("监听已启动")
-	refreshList()
 
-	var m Msg
+	// 消息循环
+	var m struct {
+		hwnd    syscall.Handle
+		message uint32
+		wparam  uintptr
+		lparam  uintptr
+		time    uint32
+		pt      struct{ x, y int32 }
+	}
 	for {
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if int32(ret) == 0 {
+		if ret == 0 {
 			break
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
-	procKillTimer.Call(uintptr(mainHWND), 1)
 }
 
 func createChild(cls, text string, x, y, w, h int, parent syscall.Handle, id uint16) syscall.Handle {
