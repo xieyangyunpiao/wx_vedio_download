@@ -17,6 +17,7 @@ var (
 	user32               = syscall.NewLazyDLL("user32.dll")
 	kernel32             = syscall.NewLazyDLL("kernel32.dll")
 	gdi32                = syscall.NewLazyDLL("gdi32.dll")
+	shell32              = syscall.NewLazyDLL("shell32.dll")
 	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
 	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
@@ -51,6 +52,9 @@ var (
 	procGetStockObject   = gdi32.NewProc("GetStockObject")
 	procSetBkColor       = gdi32.NewProc("SetBkColor")
 	procRoundRect        = gdi32.NewProc("RoundRect")
+	// Shell functions for folder browser
+	procSHBrowseForFolderW = shell32.NewProc("SHBrowseForFolderW")
+	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
 )
 
 const (
@@ -220,6 +224,17 @@ type LVHITTESTINFO struct {
 	ISubItem int32
 }
 
+type BROWSEINFOW struct {
+	hwndOwner      syscall.Handle
+	pidlRoot       uintptr
+	pszDisplayName *uint16
+	lpszTitle      *uint16
+	ulFlags        uint32
+	lpfn           uintptr
+	lParam         uintptr
+	iImage         int32
+}
+
 var (
 	mainHWND      syscall.Handle
 	listHWND      syscall.Handle
@@ -239,7 +254,9 @@ func refreshList() {
 	procSendMessageW.Call(uintptr(listHWND), LB_RESETCONTENT, 0, 0)
 	profiles := store.list()
 	fmt.Printf("刷新列表，共 %d 个视频\n", len(profiles))
-	for _, p := range profiles {
+	
+	// 添加详细调试信息
+	for i, p := range profiles {
 		name := p.Title
 		if name == "" {
 			name = p.NonceId
@@ -247,10 +264,15 @@ func refreshList() {
 		if name == "" {
 			name = p.URL
 		}
-		fmt.Printf("添加视频: %s\n", name)
+		fmt.Printf("视频 %d: Title='%s', NonceId='%s', URL='%s'\n", i, p.Title, p.NonceId, p.URL)
+		
 		// Add item to listbox
 		procSendMessageW.Call(uintptr(listHWND), LB_ADDSTRING, 0, uintptr(unsafe.Pointer(utf16Ptr(name))))
 	}
+	
+	// 验证列表项目数量
+	// count, _, _ := procSendMessageW.Call(uintptr(listHWND), 0x018B, 0, 0) // LB_GETCOUNT
+	// fmt.Printf("ListBox 中的项目数量: %d\n", int(count))
 }
 
 func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
@@ -310,8 +332,19 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 						}
 					}
 					go func() {
-						download_command(DownloadCommandArgs{URL: p.URL, DecryptKey: key, Filename: fn + ".mp4"})
-						updateStatus(fmt.Sprintf("下载完成: %s", fn))
+						// 弹出文件夹选择对话框
+						downloadPath := selectDownloadFolder()
+						download_command(DownloadCommandArgs{
+							URL: p.URL, 
+							DecryptKey: key, 
+							Filename: fn + ".mp4",
+							DownloadPath: downloadPath,
+						})
+						if downloadPath != "" {
+							updateStatus(fmt.Sprintf("下载完成: %s 到 %s", fn, downloadPath))
+						} else {
+							updateStatus(fmt.Sprintf("下载完成: %s", fn))
+						}
 					}()
 				}
 			}
@@ -348,8 +381,19 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 							}
 						}
 						go func() {
-							download_command(DownloadCommandArgs{URL: p.URL, DecryptKey: key, Filename: fn + ".mp4"})
-							updateStatus(fmt.Sprintf("下载完成: %s", fn))
+							// 弹出文件夹选择对话框
+							downloadPath := selectDownloadFolder()
+							download_command(DownloadCommandArgs{
+								URL: p.URL, 
+								DecryptKey: key, 
+								Filename: fn + ".mp4",
+								DownloadPath: downloadPath,
+							})
+							if downloadPath != "" {
+								updateStatus(fmt.Sprintf("下载完成: %s 到 %s", fn, downloadPath))
+							} else {
+								updateStatus(fmt.Sprintf("下载完成: %s", fn))
+							}
 						}()
 					}
 				}
@@ -364,6 +408,47 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 	}
 	r, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wparam, lparam)
 	return r
+}
+
+// 添加选择下载文件夹的函数
+func selectDownloadFolder() string {
+	// 使用 Windows API 打开文件夹选择对话框
+	bi := BROWSEINFOW{
+		hwndOwner:      mainHWND,
+		lpszTitle:      syscall.StringToUTF16Ptr("选择下载目录"),
+		ulFlags:        0x00000040, // BIF_NEWDIALOGSTYLE
+	}
+	
+	ret, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
+	if ret == 0 {
+		// 用户取消了选择或出现错误
+		procSetForegroundWnd.Call(uintptr(mainHWND))
+		return "" 
+	}
+	
+	// 获取选择的路径
+	pathBuffer := make([]uint16, 260)
+	success, _, _ := procSHGetPathFromIDListW.Call(ret, uintptr(unsafe.Pointer(&pathBuffer[0])))
+	if success == 0 {
+		// 获取路径失败
+		ole32 := syscall.NewLazyDLL("ole32.dll")
+		procCoTaskMemFree := ole32.NewProc("CoTaskMemFree")
+		procCoTaskMemFree.Call(ret)
+		procSetForegroundWnd.Call(uintptr(mainHWND))
+		return ""
+	}
+	
+	path := syscall.UTF16ToString(pathBuffer)
+	
+	// 释放内存
+	ole32 := syscall.NewLazyDLL("ole32.dll")
+	procCoTaskMemFree := ole32.NewProc("CoTaskMemFree")
+	procCoTaskMemFree.Call(ret)
+	
+	// 将焦点返回主窗口
+	procSetForegroundWnd.Call(uintptr(mainHWND))
+	
+	return path
 }
 
 func updateStatus(text string) {

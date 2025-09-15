@@ -65,6 +65,10 @@ func (s *profileStore) addOrUpdate(p ChannelMediaProfile) {
 	if id == "" {
 		id = p.URL
 	}
+
+	// 添加调试信息
+	fmt.Printf("尝试添加/更新视频: Title='%s', NonceId='%s', URL='%s'\n", p.Title, p.NonceId, p.URL)
+
 	// 去重：按 NonceId 或 URL
 	for i := range s.profiles {
 		old := s.profiles[i]
@@ -73,11 +77,13 @@ func (s *profileStore) addOrUpdate(p ChannelMediaProfile) {
 			oldId = old.URL
 		}
 		if oldId == id {
+			fmt.Printf("发现重复视频，更新已有记录\n")
 			s.profiles[i] = p
 			return
 		}
 	}
 	s.profiles = append(s.profiles, p)
+	fmt.Printf("添加新视频，当前共有 %d 个视频\n", len(s.profiles))
 }
 
 func (s *profileStore) list() []ChannelMediaProfile {
@@ -128,6 +134,7 @@ func main() {
 		video_url         string
 		filename          string
 		video_decrypt_key int
+		download_path     string
 	)
 	download_cmd := &cobra.Command{
 		Use:   "download",
@@ -139,9 +146,10 @@ func main() {
 				return
 			}
 			download_command(DownloadCommandArgs{
-				URL:        video_url,
-				DecryptKey: video_decrypt_key,
-				Filename:   filename,
+				URL:          video_url,
+				DecryptKey:   video_decrypt_key,
+				Filename:     filename,
+				DownloadPath: download_path,
 			})
 		},
 	}
@@ -149,6 +157,7 @@ func main() {
 	download_cmd.Flags().StringVar(&video_url, "url", "", "视频URL（必需）")
 	download_cmd.Flags().IntVar(&video_decrypt_key, "key", 0, "解密密钥（未加密的视频不用传该参数）")
 	download_cmd.Flags().StringVar(&filename, "filename", strconv.Itoa(now)+".mp4", "下载后的文件名")
+	download_cmd.Flags().StringVar(&download_path, "path", "", "下载路径（可选，默认为用户下载目录）")
 	download_cmd.MarkFlagRequired("url")
 
 	var (
@@ -299,9 +308,10 @@ func uninstall_certificate_command(args UninstallCertificateCommandArgs) {
 }
 
 type DownloadCommandArgs struct {
-	URL        string
-	Filename   string
-	DecryptKey int
+	URL          string
+	Filename     string
+	DecryptKey   int
+	DownloadPath string // 添加下载路径参数
 }
 
 func download_command(args DownloadCommandArgs) {
@@ -311,14 +321,31 @@ func download_command(args DownloadCommandArgs) {
 		return
 	}
 	defer resp.Body.Close()
-	homedir, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Printf("[ERROR]获取下载路径失败 %v\n", err.Error())
-		return
+
+	// 使用指定的下载路径或默认路径
+	downloadDir := args.DownloadPath
+	if downloadDir == "" {
+		homedir, err := os.UserHomeDir()
+		if err != nil {
+			fmt.Printf("[ERROR]获取下载路径失败 %v\n", err.Error())
+			return
+		}
+		downloadDir = path.Join(homedir, "Downloads")
 	}
+
+	// 确保下载目录存在
+	if _, err := os.Stat(downloadDir); os.IsNotExist(err) {
+		err = os.MkdirAll(downloadDir, 0755)
+		if err != nil {
+			fmt.Printf("[ERROR]创建下载目录失败 %v\n", err.Error())
+			return
+		}
+	}
+
 	tmp_filename := "wx_" + strconv.Itoa(int(time.Now().Unix()))
-	tmp_dest_filepath := path.Join(homedir, "Downloads", tmp_filename)
-	dest_filepath := path.Join(homedir, "Downloads", args.Filename)
+	tmp_dest_filepath := path.Join(downloadDir, tmp_filename)
+	dest_filepath := path.Join(downloadDir, args.Filename)
+
 	file, err := os.Create(tmp_dest_filepath)
 	if err != nil {
 		fmt.Printf("[ERROR]下载文件失败 %v\n", err.Error())
