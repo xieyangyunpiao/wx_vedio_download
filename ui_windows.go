@@ -346,12 +346,14 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 					go func() {
 						// 弹出文件夹选择对话框
 						downloadPath := selectDownloadFolder()
+						// 只有在download_command完成后才更新状态
 						download_command(DownloadCommandArgs{
 							URL:          p.URL,
 							DecryptKey:   key,
 							Filename:     fn + ".mp4",
 							DownloadPath: downloadPath,
 						})
+						// download_command会内部处理任何错误消息
 						if downloadPath != "" {
 							updateStatus(fmt.Sprintf("下载完成: %s 到 %s", fn, downloadPath))
 						} else {
@@ -395,12 +397,14 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 						go func() {
 							// 弹出文件夹选择对话框
 							downloadPath := selectDownloadFolder()
+							// 只有在download_command完成后才更新状态
 							download_command(DownloadCommandArgs{
 								URL:          p.URL,
 								DecryptKey:   key,
 								Filename:     fn + ".mp4",
 								DownloadPath: downloadPath,
 							})
+							// download_command会内部处理任何错误消息
 							if downloadPath != "" {
 								updateStatus(fmt.Sprintf("下载完成: %s 到 %s", fn, downloadPath))
 							} else {
@@ -426,9 +430,9 @@ func wndProc(hwnd syscall.Handle, msg uint32, wparam, lparam uintptr) uintptr {
 func selectDownloadFolder() string {
 	// 使用 Windows API 打开文件夹选择对话框
 	bi := BROWSEINFOW{
-		hwndOwner: mainHWND,
-		lpszTitle: syscall.StringToUTF16Ptr("选择下载目录"),
-		ulFlags:   0x00000040, // BIF_NEWDIALOGSTYLE
+		hwndOwner:      mainHWND,
+		lpszTitle:      syscall.StringToUTF16Ptr("选择下载目录"),
+		ulFlags:        0x00000040, // BIF_NEWDIALOGSTYLE
 	}
 
 	ret, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))

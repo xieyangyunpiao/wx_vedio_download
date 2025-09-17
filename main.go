@@ -314,6 +314,87 @@ type DownloadCommandArgs struct {
 	DownloadPath string // 添加下载路径参数
 }
 
+// sanitizeFilename 规范化文件名以适配 Windows：
+// - 移除非法字符 <>:"/\\|?*
+// - 去掉结尾的空格和点
+// - 去除控制字符
+// - 若结果为空则回退为时间戳
+func sanitizeFilename(name string) string {
+	if name == "" {
+		return strconv.Itoa(int(time.Now().Unix())) + ".mp4"
+	}
+	var b strings.Builder
+	for _, r := range name {
+		if r < 32 {
+			continue
+		}
+		switch r {
+		case '<', '>', ':', '"', '/', '\\', '|', '?', '*':
+			b.WriteRune('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.TrimRight(b.String(), " .")
+	if clean == "" {
+		clean = strconv.Itoa(int(time.Now().Unix())) + ".mp4"
+	}
+	if len(clean) > 200 {
+		clean = clean[:200]
+	}
+	return clean
+}
+
+// ensureMP4Extension 确保视频扩展名
+func ensureMP4Extension(name string) string {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".mov") || strings.HasSuffix(lower, ".m4v") {
+		return name
+	}
+	return name + ".mp4"
+}
+
+// copyFileStream 以流式方式复制文件
+func copyFileStream(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dst.Close() }()
+	_, err = io.Copy(dst, src)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// resolveDestPath 若存在同名则自动追加 (1)、(2)...
+func resolveDestPath(dir, base string) string {
+	full := path.Join(dir, base)
+	if _, err := os.Stat(full); os.IsNotExist(err) {
+		return full
+	}
+	for i := 1; i < 1000; i++ {
+		try := base
+		dot := strings.LastIndex(try, ".")
+		if dot > 0 {
+			try = try[:dot] + " (" + strconv.Itoa(i) + ")" + try[dot:]
+		} else {
+			try = try + " (" + strconv.Itoa(i) + ")"
+		}
+		fullTry := path.Join(dir, try)
+		if _, err := os.Stat(fullTry); os.IsNotExist(err) {
+			return fullTry
+		}
+	}
+	return path.Join(dir, strconv.Itoa(int(time.Now().Unix()))+".mp4")
+}
+
 func download_command(args DownloadCommandArgs) {
 	resp, err := http.Get(args.URL)
 	if err != nil {
@@ -344,7 +425,9 @@ func download_command(args DownloadCommandArgs) {
 
 	tmp_filename := "wx_" + strconv.Itoa(int(time.Now().Unix()))
 	tmp_dest_filepath := path.Join(downloadDir, tmp_filename)
-	dest_filepath := path.Join(downloadDir, args.Filename)
+	// 目标文件名清洗并确保扩展名
+	safeFilename := ensureMP4Extension(sanitizeFilename(args.Filename))
+	dest_filepath := path.Join(downloadDir, safeFilename)
 
 	file, err := os.Create(tmp_dest_filepath)
 	if err != nil {
@@ -402,6 +485,8 @@ func download_command(args DownloadCommandArgs) {
 			return
 		}
 		decrypt.DecryptData(data, length, key)
+		// 处理潜在的重名或无效目标路径
+		dest_filepath = resolveDestPath(downloadDir, ensureMP4Extension(sanitizeFilename(args.Filename)))
 		err = os.WriteFile(dest_filepath, data, 0644)
 		if err != nil {
 			fmt.Printf("[ERROR]写入文件失败 %v\n", err.Error())
@@ -422,12 +507,27 @@ func download_command(args DownloadCommandArgs) {
 		return
 	}
 	file.Close()
+	// 优先重命名，失败则流式复制并删除临时文件
 	err = os.Rename(tmp_dest_filepath, dest_filepath)
 	if err != nil {
 		fmt.Printf("[ERROR]重命名文件失败 %v\n", err.Error())
+		// 首次尝试按期望名复制
+		if copyErr := copyFileStream(tmp_dest_filepath, dest_filepath); copyErr != nil {
+			// 使用安全名并解决重名
+			alt := resolveDestPath(downloadDir, ensureMP4Extension(sanitizeFilename(args.Filename)))
+			if copyErr2 := copyFileStream(tmp_dest_filepath, alt); copyErr2 != nil {
+				fmt.Printf("下载完成，文件路径为 %s\n", tmp_dest_filepath)
+				return
+			}
+			_ = os.Remove(tmp_dest_filepath)
+			fmt.Printf("下载完成，文件路径为 %s\n", alt)
+			return
+		}
+		_ = os.Remove(tmp_dest_filepath)
+		fmt.Printf("下载完成，文件路径为 %s\n", dest_filepath)
 		return
 	}
-	fmt.Printf("下载完成，件路径为 %s\n", dest_filepath)
+	fmt.Printf("下载完成，文件路径为 %s\n", dest_filepath)
 }
 
 type DecryptCOmmandArgs struct {
